@@ -1,0 +1,19 @@
+{
+  "appId": "org.alhuda.hih.unified",
+  "appName": "TRUST HIH",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "http",
+    "cleartext": true,
+    "allowNavigation": [
+      "*",
+      "*.*",
+      "*.*.*",
+      "*.*.*.*"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true
+  },
+  "backgroundColor": "#eef4f8"
+}
