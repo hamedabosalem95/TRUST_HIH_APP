@@ -1,0 +1,88 @@
+name: Build Android APK
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - name: Check uploaded files
+        run: |
+          miss=0
+          for f in package.json capacitor.config.json www/index.html www/launcher.html www/inquiries.html www/accounts.html www/stores.html www/shim.js; do
+            [ -s "$f" ] || { echo "::error::ملف ناقص في الرفع: $f - ارفع محتويات المجلد كلها كما هي"; miss=1; }
+          done
+          for f in resources/icon.png resources/splash-port.jpg resources/splash-land.jpg resources/android/HihPrint.java; do
+            [ -s "$f" ] || echo "::warning::ملف ناقص: $f - سيكتمل البناء بدونه (أيقونة أو طباعة)"
+          done
+          exit $miss
+      - name: Install packages
+        run: npm install --no-audit --no-fund || (sleep 15 && npm install --no-audit --no-fund) || { echo "::error::فشل تنزيل الحزم (npm). أعد التشغيل من Re-run jobs"; exit 1; }
+      - name: Create Android project
+        run: |
+          rm -rf android
+          npx cap add android || { echo "::error::فشل إنشاء مشروع أندرويد (cap add)"; exit 1; }
+      - name: Icon and RTL
+        run: |
+          python3 -c 'import PIL' 2>/dev/null || pip install pillow >/dev/null 2>&1 || pip install --break-system-packages pillow >/dev/null 2>&1 || sudo apt-get install -y python3-pil >/dev/null 2>&1 || true
+          python3 - <<'PY'
+          import os,re,glob
+          try:
+              from PIL import Image
+              im=Image.open('resources/icon.png').convert('RGBA')
+              for d,s in {'mdpi':48,'hdpi':72,'xhdpi':96,'xxhdpi':144,'xxxhdpi':192}.items():
+                  p=f'android/app/src/main/res/mipmap-{d}'
+                  r=im.resize((s,s))
+                  for n in ('ic_launcher.png','ic_launcher_round.png','ic_launcher_foreground.png'):
+                      if os.path.exists(f'{p}/{n}'): r.save(f'{p}/{n}')
+              SP=Image.open('resources/splash-port.jpg').convert('RGB'); SL=Image.open('resources/splash-land.jpg').convert('RGB')
+              def cover(src,w,h):
+                  k=max(w/src.width,h/src.height); r=src.resize((max(w,round(src.width*k)),max(h,round(src.height*k))))
+                  x=(r.width-w)//2; return r.crop((x,0,x+w,h))
+              for f in glob.glob('android/app/src/main/res/drawable*/splash.png'):
+                  w,h=Image.open(f).size
+                  cover(SL if w>h else SP,w,h).save(f)
+          except Exception as e:
+              print('::warning::الأيقونة أو صورة البداية لم تُطبَّق: %r' % (e,))
+          import re
+          ma=glob.glob('android/app/src/main/java/**/MainActivity.java',recursive=True)[0]
+          t=open(ma).read(); pkg=re.search(r'^package\s+([\w.]+);',t,re.M).group(1)
+          HP='resources/android/HihPrint.java'
+          if os.path.exists(HP): open(os.path.join(os.path.dirname(ma),'HihPrint.java'),'w',encoding='utf-8').write(open(HP,encoding='utf-8').read().replace('__PKG__',pkg))
+          if os.path.exists(HP) and 'HIHAndroid' not in t:
+              t=re.sub(r'public class MainActivity extends BridgeActivity\s*\{\s*\}','public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(android.os.Bundle savedInstanceState) {\n    super.onCreate(savedInstanceState);\n    try { getBridge().getWebView().addJavascriptInterface(new HihPrint(this), "HIHAndroid"); } catch (Exception e) { }\n  }\n}',t)
+              assert 'HIHAndroid' in t, 'MainActivity'
+              open(ma,'w').write(t)
+          m='android/app/src/main/AndroidManifest.xml'
+          t=open(m).read()
+          if 'usesCleartextTraffic' not in t: t=t.replace('<application','<application android:usesCleartextTraffic="true"',1)
+          open(m,'w').write(t)
+          PY
+      - run: npx cap sync android
+      - name: Build debug APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../build.log && exit 0
+          echo "إعادة المحاولة بعد 20 ثانية"; sleep 20
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee ../build.log && exit 0
+          grep -E "error:|What went wrong|^> |Could not|FAILURE" ../build.log | head -15 | while read -r l; do echo "::error::$l"; done
+          exit 1
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TRUST-HIH-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
